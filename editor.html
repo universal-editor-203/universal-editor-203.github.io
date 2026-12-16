@@ -115,7 +115,12 @@
     .ve-text-item {
       position: absolute; white-space: pre; line-height: 1.15;
       text-shadow: 2px 2px 0 rgba(0,0,0,0.85), 0 0 14px rgba(0,0,0,0.5);
+      cursor: move; pointer-events: auto; user-select: none; touch-action: none;
     }
+    .ve-text-item.dragging { opacity: 0.85; }
+    .ve-timeline-tracks { cursor: crosshair; }
+    .text-list li { cursor: pointer; }
+    .text-list li.editing { border-color: var(--amber); box-shadow: 0 0 8px var(--amber-glow); }
 
     /* Text clips on the timeline */
     .ve-clip.text {
@@ -801,9 +806,11 @@
       sessionStorage.setItem('foxor-notified', 'true');
     }
 
+    let currentTab = 'video';
     function activateTab(name) {
       const valid = ['video', 'rom', 'file', 'music', 'rust', 'image'];
       if (!valid.includes(name)) name = 'video';
+      currentTab = name;
       document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
       document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + name));
       history.replaceState(null, '', '#' + name);
@@ -836,6 +843,7 @@
     let videoFile = null;
     let pitchSemitones = 0;
     let textOverlays = [];
+    let editingIndex = null;
     let loadedProjectName = null;
     const { FFmpeg } = FFmpegWASM;
     const { fetchFile, toBlobURL } = FFmpegUtil;
@@ -887,10 +895,11 @@
     function renderTextOverlays() {
       overlayEl.innerHTML = '';
       const t = videoPreview.currentTime || 0;
-      textOverlays.forEach(item => {
+      textOverlays.forEach((item, idx) => {
         if (t < item.start || (item.end > 0 && t > item.end)) return;
         const div = document.createElement('div');
         div.className = 've-text-item';
+        attachTextDrag(div, idx, item);
         div.style.left = item.x + '%';
         div.style.top = item.y + '%';
         div.style.transform = 'translateX(-50%)';
@@ -908,6 +917,38 @@
       } else {
         textClip.style.display = 'none';
       }
+    }
+    function attachTextDrag(el, i, item) {
+      el.addEventListener('pointerdown', ev => {
+        ev.preventDefault();
+        el.setPointerCapture(ev.pointerId);
+        const rect = overlayEl.getBoundingClientRect();
+        if (!rect.width) return;
+        const startX = ev.clientX, startY = ev.clientY;
+        const origX = item.x, origY = item.y;
+        el.classList.add('dragging');
+        const move = e2 => {
+          item.x = Math.min(100, Math.max(0, origX + (e2.clientX - startX) / rect.width * 100));
+          item.y = Math.min(100, Math.max(0, origY + (e2.clientY - startY) / rect.height * 100));
+          el.style.left = item.x + '%';
+          el.style.top = item.y + '%';
+        };
+        const up = () => {
+          el.classList.remove('dragging');
+          el.removeEventListener('pointermove', move);
+          el.removeEventListener('pointerup', up);
+          syncTextSliders(item);
+          if (editingIndex === i) populateTextForm(item);
+        };
+        el.addEventListener('pointermove', move);
+        el.addEventListener('pointerup', up);
+      });
+    }
+    function syncTextSliders(item) {
+      document.getElementById('text-x').value = Math.round(item.x);
+      document.getElementById('text-y').value = Math.round(item.y);
+      document.getElementById('text-x-val').textContent = Math.round(item.x) + '%';
+      document.getElementById('text-y-val').textContent = Math.round(item.y) + '%';
     }
     function syncOverlayToVideo() {
       const rect = videoPreview.getBoundingClientRect();
@@ -930,7 +971,7 @@
         return;
       }
       list.innerHTML = textOverlays.map((item, i) => `
-        <li>
+        <li data-edit="${i}"${i === editingIndex ? ' class="editing"' : ''}>
           <span class="t-sample" style="font-family:'${item.font}',sans-serif;color:${item.color}">${item.text.replace(/</g, '&lt;')}</span>
           <span class="t-font">${item.font}</span>
           <button class="secondary" data-del="${i}" title="Delete">✕</button>
@@ -938,17 +979,55 @@
       list.querySelectorAll('button[data-del]').forEach(btn => {
         btn.addEventListener('click', () => {
           textOverlays.splice(+btn.dataset.del, 1);
+          if (editingIndex !== null) {
+            if (editingIndex >= textOverlays.length) {
+              editingIndex = null;
+              document.getElementById('btn-text-add').textContent = '+ Add Text';
+            } else if (editingIndex > +btn.dataset.del) {
+              editingIndex--;
+            }
+          }
+          renderTextList();
+          renderTextOverlays();
+        });
+      });
+      list.querySelectorAll('li[data-edit]').forEach(li => {
+        li.addEventListener('click', e => {
+          if (e.target.closest('button[data-del]')) return;
+          const i = +li.dataset.edit;
+          if (editingIndex === i) {
+            editingIndex = null;
+            document.getElementById('btn-text-add').textContent = '+ Add Text';
+          } else {
+            editingIndex = i;
+            populateTextForm(textOverlays[i]);
+            document.getElementById('btn-text-add').textContent = '✓ Update Text';
+            toast('Editing text ' + (i + 1) + ' — press Update Text to save');
+          }
           renderTextList();
           renderTextOverlays();
         });
       });
     }
 
+    function populateTextForm(item) {
+      document.getElementById('text-input').value = item.text;
+      document.getElementById('text-font').value = item.font;
+      document.getElementById('text-size').value = item.size;
+      document.getElementById('text-color').value = item.color;
+      document.getElementById('text-x').value = Math.round(item.x);
+      document.getElementById('text-y').value = Math.round(item.y);
+      document.getElementById('text-start').value = item.start;
+      document.getElementById('text-end').value = item.end;
+      document.getElementById('text-size-val').textContent = item.size + '%';
+      document.getElementById('text-x-val').textContent = Math.round(item.x) + '%';
+      document.getElementById('text-y-val').textContent = Math.round(item.y) + '%';
+      document.getElementById('text-input').style.fontFamily = `'${item.font}', sans-serif`;
+    }
+
     document.getElementById('btn-text-add').addEventListener('click', () => {
-      const text = document.getElementById('text-input').value.trim();
-      if (!text) { toast('Type some text first'); return; }
-      textOverlays.push({
-        text,
+      const v = {
+        text: document.getElementById('text-input').value.trim(),
         font: document.getElementById('text-font').value,
         size: parseFloat(document.getElementById('text-size').value),
         color: document.getElementById('text-color').value,
@@ -956,11 +1035,20 @@
         y: parseFloat(document.getElementById('text-y').value),
         start: parseFloat(document.getElementById('text-start').value) || 0,
         end: parseFloat(document.getElementById('text-end').value) || 0
-      });
+      };
+      if (!v.text) { toast('Type some text first'); return; }
+      if (editingIndex !== null) {
+        textOverlays[editingIndex] = v;
+        editingIndex = null;
+        document.getElementById('btn-text-add').textContent = '+ Add Text';
+        toast('Text updated ✓');
+      } else {
+        textOverlays.push(v);
+        toast('Text added — drag it anywhere on the preview!');
+      }
       document.getElementById('text-input').value = '';
       renderTextList();
       renderTextOverlays();
-      toast('Text added — it burns into the MP4 export');
     });
     ['text-size', 'text-x', 'text-y'].forEach(id => {
       document.getElementById(id).addEventListener('input', e => {
@@ -1221,6 +1309,7 @@
     });
 
     // ---- Preview / playback ----
+    const tracksEl = document.querySelector('.ve-timeline-tracks');
     document.getElementById('ve-play').addEventListener('click', () => {
       if (videoPreview.paused) videoPreview.play(); else videoPreview.pause();
     });
@@ -1234,8 +1323,27 @@
       };
       document.getElementById('ve-time').textContent = `${fmt(t)} / ${fmt(d)}`;
       const head = document.getElementById('ve-playhead');
-      if (d > 0) head.style.left = (60 + (t / d) * 180) + 'px';
+      if (d > 0) {
+        const span = Math.max(60, tracksEl.clientWidth - 70);
+        head.style.left = (60 + (t / d) * span) + 'px';
+      }
       renderTextOverlays();
+    });
+    tracksEl.addEventListener('click', e => {
+      if (!videoPreview.duration || !isFinite(videoPreview.duration)) return;
+      const rect = tracksEl.getBoundingClientRect();
+      const span = Math.max(60, rect.width - 70);
+      const frac = Math.min(1, Math.max(0, (e.clientX - rect.left - 60) / span));
+      videoPreview.currentTime = frac * videoPreview.duration;
+      renderTextOverlays();
+    });
+    document.addEventListener('keydown', e => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button') return;
+      if (currentTab !== 'video' || !videoPreview.src) return;
+      e.preventDefault();
+      if (videoPreview.paused) videoPreview.play(); else videoPreview.pause();
     });
     document.getElementById('prop-volume').addEventListener('input', e => { videoPreview.volume = parseFloat(e.target.value); });
 
